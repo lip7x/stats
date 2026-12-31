@@ -502,6 +502,7 @@ public enum CombinedModulesWidget: String {
     case bars
     case rings
     case dial
+    case duo
     
     public static var all: [KeyValue_t] {
         [
@@ -509,7 +510,8 @@ public enum CombinedModulesWidget: String {
             KeyValue_t(key: Self.icon.rawValue, value: "App icon"),
             KeyValue_t(key: Self.bars.rawValue, value: "Mini bars"),
             KeyValue_t(key: Self.rings.rawValue, value: "Concentric rings"),
-            KeyValue_t(key: Self.dial.rawValue, value: "Arc dial")
+            KeyValue_t(key: Self.dial.rawValue, value: "Arc dial"),
+            KeyValue_t(key: Self.duo.rawValue, value: "Duo trio")
         ]
     }
     
@@ -521,5 +523,5 @@ public enum CombinedModulesWidget: String {
         set { Store.shared.set(key: "CombinedModules_display", value: newValue.rawValue) }
     }
     
-    public var isSummaryWidget: Bool { self == .bars || self == .rings || self == .dial }
+    public var isSummaryWidget: Bool { self == .bars || self == .rings || self == .dial || self == .duo }
 }

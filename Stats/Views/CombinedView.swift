@@ -57,9 +57,9 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
                     })
                 }
             }
-            m.summaryCallback = { [weak self] module, value in
+            m.summaryCallback = { [weak self] module, value, detail, lines, secondary in
                 guard let self else { return }
-                self.summary.setValue(for: module, with: value)
+                self.summary.setValue(for: module, with: value, detail: detail, lines: lines, secondary: secondary)
                 guard self.status, CombinedModulesWidget.current.isSummaryWidget else { return }
                 self.updateSummary()
             }
@@ -280,7 +280,8 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
 }
 
 private class CombinedSummaryWidget: NSView {
-    private var values: [(ModuleType, Double?)] = []
+    private var carouselTimer: Timer? = nil
+    private var values: [(ModuleType, Double?, String?, [String]?, Double?)] = []
     
     private var color: NSColor { self.isDarkMode ? .white : .black }
     
@@ -290,6 +291,7 @@ private class CombinedSummaryWidget: NSView {
         switch CombinedModulesWidget.current {
         case .rings: self.drawRings()
         case .dial: self.drawDial()
+        case .duo: self.drawDuo()
         default: self.drawBars()
         }
     }
@@ -305,7 +307,7 @@ private class CombinedSummaryWidget: NSView {
         let origin = ((self.bounds.width - width) / 2).rounded()
         let y = ((self.bounds.height - height) / 2).rounded()
         
-        for (i, (module, value)) in self.values.enumerated() {
+        for (i, (module, value, _, _, _)) in self.values.enumerated() {
             let color = self.color(for: value, moduleType: module)
             let rect = NSRect(x: origin + CGFloat(i) * 6, y: y, width: 4, height: height)
             let track = NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1)
@@ -330,7 +332,7 @@ private class CombinedSummaryWidget: NSView {
         let lineWidth = spacing - 0.5
         let center = NSPoint(x: self.bounds.midX, y: self.bounds.midY)
         
-        for (i, (module, value)) in self.values.enumerated() {
+        for (i, (module, value, _, _, _)) in self.values.enumerated() {
             let color = self.color(for: value, moduleType: module)
             let radius = (diameter - lineWidth) / 2 - CGFloat(i) * spacing
             let track = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
@@ -361,7 +363,7 @@ private class CombinedSummaryWidget: NSView {
         let segment = 360 / CGFloat(self.values.count)
         let gap: CGFloat = self.values.count > 1 ? 32 : 0
         
-        for (i, (module, value)) in self.values.enumerated() {
+        for (i, (module, value, _, _, _)) in self.values.enumerated() {
             let color = self.color(for: value, moduleType: module)
             let start = 90 - CGFloat(i) * segment - gap / 2
             let length = segment - gap
@@ -383,6 +385,103 @@ private class CombinedSummaryWidget: NSView {
         }
     }
     
+    // Duo trio: network + CPU + RAM in one ~26pt circular menu bar glyph.
+    //   outer ring = RAM usage, blue for used and red for compressed
+    //   number above the separator = CPU usage (no % sign)
+    //   line below the separator = download / upload speed, alternating
+    //     every 2.5 seconds, shrinking its font when the value is long
+    // Exact values also stay available in the tooltip and combined popup.
+    private func drawDuo() {
+        func entry(of type: ModuleType) -> (ModuleType, Double?, String?, [String]?, Double?)? {
+            self.values.first(where: { $0.0 == type })
+        }
+        let ramEntry = entry(of: .RAM)
+        let ram = min(max(ramEntry?.1 ?? 0, 0), 1)
+        let compressed = min(max(ramEntry?.4 ?? 0, 0), ram)
+        let cpu = entry(of: .CPU)?.1
+        let speedLines = entry(of: .network)?.3 ?? ["↓–", "↑–"]
+        
+        let diameter = min(22.5, self.bounds.height - 0.5)
+        let lineWidth: CGFloat = 2.0
+        let radius = (diameter - lineWidth) / 2
+        let center = NSPoint(x: self.bounds.midX, y: self.bounds.midY)
+        // Native semantic label color: white on a dark menu bar like the
+        // system status icons, following the menu bar appearance.
+        let fg = NSColor.labelColor
+        
+        func arc(from: CGFloat, length: CGFloat, color: NSColor) {
+            guard length > 0 else { return }
+            let path = NSBezierPath()
+            path.lineWidth = lineWidth
+            path.lineCapStyle = .round
+            path.appendArc(withCenter: center, radius: radius, startAngle: 90 - from * 360, endAngle: 90 - (from + length) * 360, clockwise: true)
+            color.setStroke()
+            path.stroke()
+        }
+        let track = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        track.lineWidth = lineWidth
+        NSColor.tertiaryLabelColor.setStroke()
+        track.stroke()
+        arc(from: 0, length: CGFloat(ram - compressed), color: NSColor.systemBlue.withAlphaComponent(0.85))
+        arc(from: CGFloat(ram - compressed), length: CGFloat(compressed), color: NSColor.systemPink.withAlphaComponent(0.9))
+        
+        // Text must stay inside the ring's inner circle. The usable width
+        // at a given height is the inner circle's chord there, so both
+        // lines shrink their font until they fit that chord (with margin).
+        let innerRadius = radius - lineWidth / 2
+        func chordWidth(atOffset offset: CGFloat) -> CGFloat {
+            let half = sqrt(max(innerRadius * innerRadius - offset * offset, 0))
+            return max(half * 2 - 4, 4)
+        }
+        // Fits against the chord at the text's centre height, with margin,
+        // so the glyphs never touch the ring.
+        func fittedText(_ string: String, offset: CGFloat, startSize: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSAttributedString {
+            var size = startSize
+            var text = NSAttributedString(string: string, attributes: [
+                .font: NSFont.systemFont(ofSize: size, weight: weight),
+                .foregroundColor: color
+            ])
+            while text.size().width > chordWidth(atOffset: offset) && size > 4 {
+                size -= 0.25
+                text = NSAttributedString(string: string, attributes: [
+                    .font: NSFont.systemFont(ofSize: size, weight: weight),
+                    .foregroundColor: color
+                ])
+            }
+            return text
+        }
+        
+        // CPU percentage above the separator, without the % sign.
+        let cpuOffset: CGFloat = 4.2
+        let cpuValue = Int(((cpu ?? 0) * 100).rounded())
+        // Fixed 7pt semibold so the CPU digits never change size between
+        // values like 21 and 100, and stay in proportion with the speed line.
+        let cpuText = NSAttributedString(string: "\(cpuValue)", attributes: [
+            .font: NSFont.systemFont(ofSize: 7, weight: .semibold),
+            .foregroundColor: fg
+        ])
+        let cpuSize = cpuText.size()
+        cpuText.draw(at: NSPoint(x: center.x - cpuSize.width / 2, y: center.y + cpuOffset - cpuSize.height / 2))
+        
+        // Separator between CPU and network speed.
+        let separator = NSBezierPath()
+        separator.lineWidth = 0.8
+        separator.lineCapStyle = .round
+        separator.move(to: NSPoint(x: center.x - 3.5, y: center.y))
+        separator.line(to: NSPoint(x: center.x + 3.5, y: center.y))
+        NSColor.separatorColor.setStroke()
+        separator.stroke()
+        
+        // Download / upload carousel below the separator, fitted to the
+        // inner circle's chord at that height.
+        let speedOffset: CGFloat = 4.7
+        let showUpload = Int(Date().timeIntervalSince1970 / 2.5) % 2 == 1
+        let line = speedLines.count > 1 && showUpload ? speedLines[1] : (speedLines.first ?? "↓–")
+        let speedText = fittedText(line, offset: speedOffset, startSize: 7, weight: .regular, color: fg.withAlphaComponent(0.85))
+        let speedSize = speedText.size()
+        speedText.draw(at: NSPoint(x: center.x - speedSize.width / 2, y: center.y - speedOffset - speedSize.height / 2))
+    }
+    
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         self.needsDisplay = true
@@ -390,23 +489,53 @@ private class CombinedSummaryWidget: NSView {
     
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     
-    fileprivate func setValue(for module: ModuleType, with value: Double?) {
+    fileprivate func setValue(for module: ModuleType, with value: Double?, detail: String? = nil, lines: [String]? = nil, secondary: Double? = nil) {
         let value = value.flatMap({ $0.isFinite ? min(max($0, 0), 1) : nil })
         if let index = self.values.firstIndex(where: { $0.0 == module }) {
             self.values[index].1 = value
+            self.values[index].2 = detail
+            self.values[index].3 = lines
+            self.values[index].4 = secondary
         } else {
-            self.values.append((module, value))
+            self.values.append((module, value, detail, lines, secondary))
         }
     }
     
     fileprivate func update(_ list: [Module]) {
-        self.values = list.map { module in
-            (module.moduleType, self.values.first(where: { $0.0 == module.moduleType })?.1)
+        // The Duo glyph only encodes network, CPU and RAM; keep other
+        // summary modules out of its tooltip so it stays truthful.
+        let shown = CombinedModulesWidget.current == .duo
+            ? list.filter({ [.network, .CPU, .RAM].contains($0.moduleType) })
+            : list
+        self.values = shown.map { module in
+            let previous = self.values.first(where: { $0.0 == module.moduleType })
+            return (module.moduleType, previous?.1, previous?.2, previous?.3, previous?.4)
         }
-        let width: CGFloat = CombinedModulesWidget.current == .bars ? max(22, CGFloat(self.values.count) * 6 + 2) : 22
+        let width: CGFloat
+        switch CombinedModulesWidget.current {
+        case .bars: width = max(22, CGFloat(self.values.count) * 6 + 2)
+        case .duo: width = 26
+        default: width = 22
+        }
         self.setFrameSize(NSSize(width: width, height: Constants.Widget.height))
-        self.toolTip = list.map { module in
-            let value = self.values.first(where: { $0.0 == module.moduleType })?.1.map({ "\(Int($0 * 100))%" }) ?? localizedString("Unknown")
+        // The Duo glyph alternates download/upload, so it needs a redraw
+        // tick even when no module reports a new value.
+        if CombinedModulesWidget.current == .duo {
+            if self.carouselTimer == nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.carouselTimer == nil else { return }
+                    self.carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                        self?.needsDisplay = true
+                    }
+                }
+            }
+        } else {
+            self.carouselTimer?.invalidate()
+            self.carouselTimer = nil
+        }
+        self.toolTip = shown.map { module in
+            let entry = self.values.first(where: { $0.0 == module.moduleType })
+            let value = entry?.2 ?? entry?.1.map({ "\(Int($0 * 100))%" }) ?? localizedString("Unknown")
             return "\(localizedString(module.name)): \(value)"
         }.joined(separator: "\n")
         self.needsDisplay = true

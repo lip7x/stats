@@ -256,6 +256,22 @@ public class Network: Module {
         return !list.isEmpty
     }
     
+    // "0B", "1K", "345K", "1.2M", "86M" - short enough for a menu bar column.
+    private func compactSpeed(_ bytes: Int64) -> String {
+        let units = ["B", "K", "M", "G", "T"]
+        var value = Double(bytes)
+        var index = 0
+        while value >= 1000 && index < units.count - 1 {
+            value /= 1024
+            index += 1
+        }
+        if index == 0 { return "\(bytes)B" }
+        if value >= 10 { return "\(Int(value.rounded()))\(units[index])" }
+        let formatted = String(format: "%.1f", value)
+        let trimmed = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
+        return "\(trimmed)\(units[index])"
+    }
+    
     private func usageCallback(_ raw: Network_Usage?) {
         guard let value = raw, self.enabled else { return }
         
@@ -276,6 +292,17 @@ public class Network: Module {
             }
         }
         
+        // Summary value for the combined menu bar glyphs (e.g. Duo trio):
+        // throughput on a log scale, 1 KB/s -> 0, 100 MB/s -> 1, plus
+        // compact numeric lines ("↓1.2M" / "↑345K") for numeric glyphs.
+        let peak = Double(max(download, upload))
+        let level = peak <= 1024 ? 0 : min(1, max(0, (log10(peak) - 3) / 5))
+        self.summaryCallback(
+            level,
+            detail: "↓ \(Units(bytes: download).getReadableSpeed())  ↑ \(Units(bytes: upload).getReadableSpeed())",
+            lines: ["↓\(self.compactSpeed(download))", "↑\(self.compactSpeed(upload))"]
+        )
+
         self.menuBar.widgets.filter{ $0.isActive }.forEach { (w: SWidget) in
             switch w.item {
             case let widget as SpeedWidget: widget.setValue(input: download, output: upload)

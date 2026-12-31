@@ -118,7 +118,7 @@ open class Module {
     private var popupVisible = false
     private var settingsVisible = false
     
-    public var summaryCallback: ((ModuleType, Double?) -> Void)? = nil
+    public var summaryCallback: ((ModuleType, Double?, String?, [String]?, Double?) -> Void)? = nil
     
     private var pauseState: Bool {
         get { Store.shared.bool(key: "pause", defaultValue: false) }
@@ -262,12 +262,12 @@ open class Module {
         self.readers = list.filter({ $0 != nil }).map({ $0! as Reader_p })
     }
     
-    public func summaryCallback(_ value: Double?) {
+    public func summaryCallback(_ value: Double?, detail: String? = nil, lines: [String]? = nil, secondary: Double? = nil) {
         guard self.config.hasSummary else { return }
         
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.summaryCallback?(self.moduleType, value)
+            self.summaryCallback?(self.moduleType, value, detail, lines, secondary)
         }
     }
     
